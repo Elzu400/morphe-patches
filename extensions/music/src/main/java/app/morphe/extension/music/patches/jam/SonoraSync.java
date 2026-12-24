@@ -1,11 +1,14 @@
 package app.morphe.extension.music.patches.jam;
 
+import android.media.session.MediaController;
+import android.media.session.PlaybackState;
 import android.os.SystemClock;
 
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.lang.reflect.Field;
 import java.util.concurrent.Executors;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.ScheduledExecutorService;
@@ -40,7 +43,7 @@ final class SonoraSync implements SonoraClient.Listener {
     private long duration;
     private long sampled;
     private long quietUntil;
-    private int pausedTicks;
+    private long commandedUntil;
     private boolean synced;
     private String failed;
 
@@ -82,7 +85,7 @@ final class SonoraSync implements SonoraClient.Listener {
         synced = false;
         failed = null;
         quietUntil = 0;
-        pausedTicks = 0;
+        commandedUntil = 0;
     }
 
     @Override
@@ -115,21 +118,26 @@ final class SonoraSync implements SonoraClient.Listener {
                 return;
             }
             long time = SystemClock.elapsedRealtime();
+            int state = playerState();
+            // wait out buffering and skipping, which are neither playing nor paused
+            if (state == PlaybackState.STATE_BUFFERING || state == PlaybackState.STATE_CONNECTING
+                    || state == PlaybackState.STATE_SKIPPING_TO_NEXT
+                    || state == PlaybackState.STATE_SKIPPING_TO_PREVIOUS
+                    || state == PlaybackState.STATE_SKIPPING_TO_QUEUE_ITEM) {
+                return;
+            }
             boolean isPlaying = now.getBoolean("playing");
             long at = now.getLong("position");
-            // buffering looks like a pause, so only a lasting one counts
-            pausedTicks = isPlaying ? 0 : pausedTicks + 1;
             boolean changed = video != null && !video.equals(current);
             boolean ended = changed && duration > 0
                     && position + (time - sampled) > duration - 3000;
-            boolean toggled = video != null && !changed
-                    && (isPlaying ? !playing : playing && pausedTicks >= 3);
+            boolean toggled = video != null && !changed && isPlaying != playing;
             boolean sought = video != null && !changed && playing && isPlaying
                     && Math.abs(at - position - (time - sampled)) > DRIFT;
-            boolean byUser = synced && time > quietUntil
-                    && ((changed && !ended) || toggled || sought);
+            boolean byUser = synced && ((toggled && time > commandedUntil)
+                    || (time > quietUntil && ((changed && !ended) || sought)));
             video = current;
-            if (isPlaying || pausedTicks >= 3) playing = isPlaying;
+            playing = isPlaying;
             position = at;
             duration = now.getLong("duration");
             sampled = time;
@@ -160,8 +168,8 @@ final class SonoraSync implements SonoraClient.Listener {
             p.position = at;
             return true;
         });
-        // give the server time to echo before following again
-        quietUntil = SystemClock.elapsedRealtime() + 1500;
+        // the phone's queue can lag behind a new song
+        if (newTrack) quietUntil = SystemClock.elapsedRealtime() + 1500;
     }
 
     private void follow(String current, boolean isPlaying, long at) throws Exception {
@@ -186,6 +194,7 @@ final class SonoraSync implements SonoraClient.Listener {
                 throw error;
             }
             quietUntil = SystemClock.elapsedRealtime() + 3000;
+            commandedUntil = quietUntil;
             return;
         }
         failed = null;
@@ -195,6 +204,7 @@ final class SonoraSync implements SonoraClient.Listener {
             if (target.playing && goal > duration - 1500) return;
             JamClock.setHostPlaying(current, currentItemId(), target.playing);
             quietUntil = SystemClock.elapsedRealtime() + 1500;
+            commandedUntil = quietUntil;
         } else if (Math.abs(goal - at) > DRIFT && goal < duration - 1500) {
             JamClock.seekHost(current, Math.max(0, goal));
             quietUntil = SystemClock.elapsedRealtime() + 2000;
@@ -203,6 +213,15 @@ final class SonoraSync implements SonoraClient.Listener {
             return;
         }
         video = null; // our own change must not read as the user's
+    }
+
+    /** Jam keeps the player's controller to itself; its snapshot cannot tell pause from buffering. */
+    private static int playerState() throws ReflectiveOperationException {
+        Field field = JamClock.class.getDeclaredField("controller");
+        field.setAccessible(true);
+        MediaController controller = (MediaController) field.get(null);
+        PlaybackState state = controller == null ? null : controller.getPlaybackState();
+        return state == null ? PlaybackState.STATE_NONE : state.getState();
     }
 
     private static <T> T onQueue(QueueTask<T> work) throws Exception {

@@ -3,6 +3,8 @@
  * https://github.com/MorpheApp/morphe-patches/pull/3014
  *
  * See the included NOTICE file for GPLv3 Section 7 terms that apply to this code.
+ *
+ * Modified 2026-12-24 for the Sonora fork: the bar can be hidden.
  */
 
 package app.morphe.extension.music.patches.jam;
@@ -108,6 +110,7 @@ public final class JamBar extends LinearLayout {
         );
         action.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         render(JamUI.latest);
+        if (SonoraButton.hidesJamBar(c)) setVisibility(GONE);
     }
 
     private void render(JSONObject view) {
@@ -151,7 +154,9 @@ public final class JamBar extends LinearLayout {
      * Injection point. Makes room for this bar in the collapsed player bottom sheet.
      */
     public static int getBottomSheetPeekHeight(View watchWhileLayout, int original) {
-        if (!JamUI.enabled()) return original;
+        if (!JamUI.enabled() || SonoraButton.hidesJamBar(watchWhileLayout.getContext())) {
+            return original;
+        }
         return original + Dim.dp(HEIGHT_DP);
     }
 }
