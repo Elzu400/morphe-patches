@@ -1,0 +1,26 @@
+name: Build Sonora patches
+on:
+  workflow_dispatch:
+  push:
+    branches: [sonora]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    env:
+      GITHUB_ACTOR: ${{ github.actor }}
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: chmod +x gradlew
+      - run: ./gradlew :patches:buildAndroid -PpatchesName="Sonora fork of Morphe Patches" --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sonora-patches
+          path: patches/build/libs/*.mpp
