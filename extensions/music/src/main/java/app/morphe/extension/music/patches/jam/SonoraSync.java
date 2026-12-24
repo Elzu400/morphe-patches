@@ -9,6 +9,12 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.lang.reflect.Field;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.ScheduledExecutorService;
@@ -46,6 +52,13 @@ final class SonoraSync implements SonoraClient.Listener {
     private long commandedUntil;
     private boolean synced;
     private String failed;
+
+    // the queue: what the phone held last tick, and how to treat its next changes
+    private String queueSong;
+    private List<String> seenQueue;
+    private long queueReadyAt;
+    private boolean publishQueue;
+    private final Set<String> unloadable = new HashSet<>();
 
     String code() {
         return code;
@@ -86,6 +99,10 @@ final class SonoraSync implements SonoraClient.Listener {
         failed = null;
         quietUntil = 0;
         commandedUntil = 0;
+        queueSong = null;
+        seenQueue = null;
+        publishQueue = false;
+        unloadable.clear();
     }
 
     @Override
@@ -143,6 +160,7 @@ final class SonoraSync implements SonoraClient.Listener {
             sampled = time;
             if (byUser) send(current, playing, at, changed);
             else if (time > quietUntil) follow(current, isPlaying, at);
+            if (synced) syncQueue(current);
         } catch (Exception error) {
             status = String.valueOf(error.getMessage());
             quietUntil = SystemClock.elapsedRealtime() + 3000;
@@ -153,16 +171,25 @@ final class SonoraSync implements SonoraClient.Listener {
     /** Publishes what the user just did on the phone. */
     private void send(String current, boolean isPlaying, long at, boolean newTrack)
             throws Exception {
-        JSONObject[] tracks = newTrack ? localQueue(current) : null;
+        JSONObject song = null;
+        if (newTrack) {
+            // the queue can lag a moment behind the player
+            Local local = localQueue(current);
+            for (int i = 0; i < 10 && local == null; i++) {
+                Thread.sleep(200);
+                local = localQueue(current);
+            }
+            song = local == null ? track(current, current, "", 0) : local.playing;
+            // a song from the queue is a skip; anything else brings a queue of its own
+            SonoraPlayback target = shared;
+            publishQueue = target == null || !ids(target).contains(current);
+        }
+        JSONObject chosen = song;
         client.edit((p, history, serverNow) -> {
-            boolean other = !SonoraPlayback.id(p.track).equals(current);
-            if (other) {
-                if (tracks == null || tracks.length == 0) return false;
-                p.track = tracks[0];
-                p.upcoming.clear();
-                for (int i = 1; i < tracks.length; i++) {
-                    p.upcoming.add(new SonoraPlayback.Entry(tracks[i], false));
-                }
+            if (!SonoraPlayback.id(p.track).equals(current)) {
+                if (chosen == null) return false;
+                int index = ids(p).indexOf(current);
+                if (index < 0 || !p.jumpTo(index, current)) p.track = chosen;
             }
             p.playing = isPlaying;
             p.position = at;
@@ -170,6 +197,142 @@ final class SonoraSync implements SonoraClient.Listener {
         });
         // the phone's queue can lag behind a new song
         if (newTrack) quietUntil = SystemClock.elapsedRealtime() + 1500;
+    }
+
+    private static List<String> ids(SonoraPlayback playback) {
+        List<String> ids = new ArrayList<>();
+        for (SonoraPlayback.Entry entry : playback.upcoming) {
+            ids.add(SonoraPlayback.id(entry.track));
+        }
+        return ids;
+    }
+
+    /**
+     * Keeps the songs after the playing one the same on both sides. One song is loaded per tick,
+     * as each takes a request.
+     */
+    private void syncQueue(String current) throws Exception {
+        SonoraPlayback target = shared;
+        if (target == null || !current.equals(SonoraPlayback.id(target.track))) return;
+        Local local = localQueue(current);
+        if (local == null) return;
+        long time = SystemClock.elapsedRealtime();
+        if (!current.equals(queueSong)) {
+            queueSong = current;
+            seenQueue = null;
+            // YouTube Music fills its queue for a while after a song changes
+            queueReadyAt = time + 3000;
+        }
+        boolean settled = time >= queueReadyAt;
+        if (publishQueue) {
+            if (!settled) return;
+            publishQueue = false;
+            client.edit((p, history, serverNow) -> {
+                List<SonoraPlayback.Entry> next = new ArrayList<>();
+                for (String id : local.ids) {
+                    int old = ids(p).indexOf(id);
+                    next.add(old >= 0 ? p.upcoming.get(old)
+                            : new SonoraPlayback.Entry(local.tracks.get(id), false));
+                }
+                p.upcoming.clear();
+                p.upcoming.addAll(next);
+                return true;
+            });
+            seenQueue = local.ids;
+            return;
+        }
+        if (settled && seenQueue != null && !local.ids.equals(seenQueue)) {
+            List<String> before = seenQueue;
+            client.edit((p, history, serverNow) -> {
+                List<SonoraPlayback.Entry> next = SonoraQueue.merge(p.upcoming, before, local.ids,
+                        id -> new SonoraPlayback.Entry(local.tracks.get(id), true));
+                p.upcoming.clear();
+                p.upcoming.addAll(next);
+                return true;
+            });
+            seenQueue = local.ids;
+            return;
+        }
+        List<String> wanted = new ArrayList<>();
+        List<Boolean> queued = new ArrayList<>();
+        for (SonoraPlayback.Entry entry : target.upcoming) {
+            String id = SonoraPlayback.id(entry.track);
+            if (id.matches("[A-Za-z0-9_-]{11}") && !unloadable.contains(id)) {
+                wanted.add(id);
+                queued.add(entry.queued);
+            }
+        }
+        List<String> desired = SonoraQueue.desired(wanted, queued, local.ids);
+        if (!desired.equals(local.ids)) {
+            arrange(desired);
+            Local after = localQueue(current);
+            seenQueue = after == null ? null : after.ids;
+        } else {
+            seenQueue = local.ids;
+        }
+    }
+
+    /** Removes what should not be queued, loads one missing song and puts the rest in order. */
+    private void arrange(List<String> desired) throws Exception {
+        List<String> missing = onQueue(a -> {
+            Object[] items = a.patch_jamItems();
+            List<String> left = new ArrayList<>(desired);
+            List<Integer> extra = new ArrayList<>();
+            for (int i = a.patch_jamCurrent() + 1; i < items.length; i++) {
+                if (!left.remove(a.patch_jamVideoId(items[i]))) extra.add(i);
+            }
+            for (int i = extra.size() - 1; i >= 0; i--) a.patch_jamRemoveFrom(0, extra.get(i));
+            return left;
+        });
+        if (!missing.isEmpty()) {
+            status = "Syncing queue, " + missing.size() + " to go";
+            String id = missing.get(0);
+            if (!enqueue(id, false)) unloadable.add(id);
+        }
+        onQueue(a -> {
+            int place = a.patch_jamCurrent() + 1;
+            for (String id : desired) {
+                Object[] items = a.patch_jamItems();
+                for (int i = place; i < items.length; i++) {
+                    if (!id.equals(a.patch_jamVideoId(items[i]))) continue;
+                    if (i != place) a.patch_jamMoveFrom(0, i, place);
+                    place++;
+                    break;
+                }
+            }
+            return null;
+        });
+    }
+
+    /** Asks YouTube Music for the song and waits until it is in the queue. */
+    private static boolean enqueue(String id, boolean next) throws Exception {
+        int before = count(id);
+        byte[] command = QueueCommand.encode(id, next);
+        onQueue(a -> {
+            // the ticket tells Jam this is not a tap it should intercept
+            JamCompletion.begin();
+            try {
+                a.patch_jamEnqueue(command);
+            } finally {
+                JamCompletion.end();
+            }
+            return null;
+        });
+        for (int i = 0; i < 40; i++) {
+            Thread.sleep(200);
+            if (count(id) > before) return true;
+        }
+        return false;
+    }
+
+    private static int count(String id) throws Exception {
+        return onQueue(a -> {
+            int count = 0;
+            for (Object item : a.patch_jamItems()) {
+                if (id.equals(a.patch_jamVideoId(item))) count++;
+            }
+            return count;
+        });
     }
 
     private void follow(String current, boolean isPlaying, long at) throws Exception {
@@ -181,11 +344,18 @@ final class SonoraSync implements SonoraClient.Listener {
         String wanted = SonoraPlayback.id(target.track);
         long goal = target.positionAt(System.nanoTime() / 1_000_000 + clockOffset);
         if (!wanted.equals(current)) {
+            // near a song's end one side moves to the next a moment before the other
+            List<String> upcoming = ids(target);
+            if (!upcoming.isEmpty() && current.equals(upcoming.get(0))
+                    && goal > SonoraPlayback.duration(target.track) - 4000) {
+                return;
+            }
             if (!wanted.matches("[A-Za-z0-9_-]{11}")) {
                 status = "Not a YouTube song. Set Sonora on the PC to YouTube Music.";
                 return;
             }
             if (wanted.equals(failed)) return;
+            publishQueue = false; // the session moved on first
             status = "Loading " + target.track.optString("name");
             try {
                 load(wanted);
@@ -256,53 +426,47 @@ final class SonoraSync implements SonoraClient.Listener {
 
     private void load(String wanted) throws Exception {
         long item = find(wanted);
-        if (item == -1) {
-            byte[] command = QueueCommand.encode(wanted, true);
-            onQueue(a -> {
-                // the ticket tells Jam this is not a tap it should intercept
-                JamCompletion.begin();
-                try {
-                    a.patch_jamEnqueue(command);
-                } finally {
-                    JamCompletion.end();
-                }
-                return null;
-            });
-            for (int i = 0; i < 40 && item == -1; i++) {
-                Thread.sleep(200);
-                item = find(wanted);
-            }
-        }
+        if (item == -1 && enqueue(wanted, true)) item = find(wanted);
         if (item == -1) throw new IllegalStateException("Could not load the song");
         video = null;
         JamClock.playHost(item);
     }
 
-    /** The playing song and what follows it, as session tracks. */
-    private static JSONObject[] localQueue(String current) throws Exception {
+    private static final class Local {
+        JSONObject playing;
+        final List<String> ids = new ArrayList<>();
+        final Map<String, JSONObject> tracks = new HashMap<>();
+    }
+
+    /** The playing song and what follows it, or null while the queue lags behind the player. */
+    private static Local localQueue(String current) throws Exception {
         long length = JamClock.snapshot().optLong("duration");
         return onQueue(a -> {
             Object[] items = a.patch_jamItems();
             int from = a.patch_jamCurrent();
             if (from < 0 || from >= items.length
                     || !current.equals(a.patch_jamVideoId(items[from]))) {
-                return new JSONObject[0];
+                return null;
             }
-            JSONObject[] tracks = new JSONObject[Math.min(21, items.length - from)];
-            for (int i = 0; i < tracks.length; i++) {
-                Object item = items[from + i];
-                tracks[i] = track(a.patch_jamVideoId(item), a.patch_jamTitle(item),
-                        a.patch_jamArtist(item), i == 0 ? length : 0);
+            Local local = new Local();
+            local.playing = track(current, a.patch_jamTitle(items[from]),
+                    a.patch_jamArtist(items[from]), length);
+            for (int i = from + 1; i < items.length && local.ids.size() < 100; i++) {
+                String id = a.patch_jamVideoId(items[i]);
+                local.ids.add(id);
+                local.tracks.put(id,
+                        track(id, a.patch_jamTitle(items[i]), a.patch_jamArtist(items[i]), 0));
             }
-            return tracks;
+            return local;
         });
     }
 
     private static JSONObject track(String id, String title, String artist, long length)
-            throws JSONException {
+{
         String name = title == null ? id : title;
         String by = artist == null ? "" : artist;
-        return new JSONObject()
+        try {
+            return new JSONObject()
                 .put("id", id)
                 .put("name", name)
                 .put("playable", true)
@@ -312,5 +476,8 @@ final class SonoraSync implements SonoraClient.Listener {
                 .put("cover", "https://i.ytimg.com/vi/" + id + "/mqdefault.jpg")
                 .put("duration", new JSONObject().put("secs", length / 1000).put("nanos", 0))
                 .put("provider", "youtube");
+        } catch (JSONException e) {
+            throw new IllegalStateException(e);
+        }
     }
 }
