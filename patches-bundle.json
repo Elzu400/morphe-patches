@@ -1,8 +1,8 @@
 {
-  "created_at": "2026-12-27T20:26:25",
-  "description": "## [2.8.1](https://github.com/Elzu400/morphe-patches/compare/v2.8.0...v2.8.1) (2026-12-27)\n\n### 🐛 Bug Fixes\n\n* publish the fork package from this repository ([df60223](https://github.com/Elzu400/morphe-patches/commit/df6022310b833ccd92acce72b8b8d76c08e0142c))",
-  "download_url": "https://github.com/Elzu400/morphe-patches/releases/download/v2.8.1/patches-2.8.1.mpp",
+  "created_at": "2026-12-27T21:02:54",
+  "description": "## [2.8.2](https://github.com/Elzu400/morphe-patches/compare/v2.8.1...v2.8.2) (2026-12-27)\n\n### 🐛 Bug Fixes\n\n* configure repository release signing ([766fe4f](https://github.com/Elzu400/morphe-patches/commit/766fe4f4534a8b1d32c48e38c3513e5043113660))",
+  "download_url": "https://github.com/Elzu400/morphe-patches/releases/download/v2.8.2/patches-2.8.2.mpp",
   "signature_download_url": "",
-  "version": "2.8.1",
-  "public_key": "g8Ys9leTu2yeixojeR35HrNkK6eOSLpA6nNIizRutqI="
+  "version": "2.8.2",
+  "public_key": "ePPcsQnRyceWjdrhgbEa492Y9rpXYiqf60hAC74hcSE="
 }
