@@ -5,7 +5,9 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Deque;
+import java.util.List;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -23,8 +25,26 @@ final class SonoraClient {
         /** A short status line. {@code over} means the client gave up. */
         void status(String text, boolean over);
 
+        /** Whether this client is in the session right now. */
+        void connected(boolean connected);
+
+        /** Everyone in the session, this client included, whose id is {@code you}. */
+        void members(List<Member> members, String you);
+
         /** A copy of what the session plays, safe to read from any thread. */
         void playback(SonoraPlayback playback, long clockOffset);
+    }
+
+    static final class Member {
+        final String id;
+        final String name;
+        final boolean host;
+
+        Member(String id, String name, boolean host) {
+            this.id = id;
+            this.name = name;
+            this.host = host;
+        }
     }
 
     interface Edit {
@@ -42,6 +62,7 @@ final class SonoraClient {
     private ScheduledFuture<?> pinger;
     private SonoraPlayback playback;
     private String code;
+    private String name;
     private String you;
     private long sent;
     private long echoed;
@@ -53,9 +74,10 @@ final class SonoraClient {
         this.listener = listener;
     }
 
-    void join(String newCode) {
+    void join(String newCode, String asName) {
         thread.execute(() -> {
             drop(true);
+            name = asName;
             if (!newCode.equals(code)) history.clear();
             code = newCode;
             attempts = 0;
@@ -132,6 +154,7 @@ final class SonoraClient {
         }
         socket = null;
         you = null;
+        listener.connected(false);
         playback = null;
         sent = 0;
         echoed = 0;
@@ -150,7 +173,7 @@ final class SonoraClient {
                         JSONArray providers = new JSONArray();
                         for (String provider : PROVIDERS) providers.put(provider);
                         send(new JSONObject().put("type", "join").put("version", 1)
-                                .put("code", code).put("name", "YouTube Music")
+                                .put("code", code).put("name", name)
                                 .put("image", JSONObject.NULL).put("providers", providers)
                                 .put("provider", "youtube")
                                 .put("features", new JSONArray().put("cross-provider")));
@@ -226,10 +249,15 @@ final class SonoraClient {
                 you = reply.getString("you");
                 attempts = 0;
                 listener.status("Connected to " + code, false);
+                listener.connected(true);
+                members(reply);
                 JSONObject state = reply.optJSONObject("state");
                 if (state != null) take(SonoraPlayback.read(state));
                 break;
             }
+            case "members":
+                members(reply);
+                break;
             case "state": {
                 if (reply.getString("by").equals(you)) {
                     echoed = Math.max(echoed, reply.getLong("seq"));
@@ -250,7 +278,7 @@ final class SonoraClient {
                 end("The host ended the session");
                 break;
             case "kicked":
-                end("The host removed this remote");
+                end("The host removed you");
                 break;
             case "error": {
                 String reason = reply.optString("reason");
@@ -262,6 +290,17 @@ final class SonoraClient {
             default:
                 break;
         }
+    }
+
+    private void members(JSONObject reply) throws JSONException {
+        JSONArray list = reply.optJSONArray("members");
+        List<Member> members = new ArrayList<>();
+        for (int i = 0; list != null && i < list.length(); i++) {
+            JSONObject member = list.getJSONObject(i);
+            members.add(new Member(member.optString("id"), member.optString("name", "Someone"),
+                    member.optBoolean("host")));
+        }
+        listener.members(members, you);
     }
 
     private void take(SonoraPlayback next) {

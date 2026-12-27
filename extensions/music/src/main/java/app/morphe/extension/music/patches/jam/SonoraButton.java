@@ -1,8 +1,8 @@
 package app.morphe.extension.music.patches.jam;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.graphics.Canvas;
 import android.graphics.ColorFilter;
 import android.graphics.Paint;
@@ -11,15 +11,10 @@ import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
-import android.text.InputFilter;
-import android.text.InputType;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
-import android.widget.CheckBox;
-import android.widget.EditText;
-import android.widget.LinearLayout;
 
 import java.lang.ref.WeakReference;
 
@@ -45,6 +40,10 @@ public final class SonoraButton {
 
     /** Injection point. */
     public static void install(Activity activity) {
+        // the Jam bar option used to be kept by the popup itself
+        SharedPreferences old = activity.getSharedPreferences("sonora", Context.MODE_PRIVATE);
+        if (old.getBoolean("hideJamBar", false)) Settings.SONORA_HIDE_JAM_BAR.save(true);
+        old.edit().remove("hideJamBar").apply();
         activity.getWindow().getDecorView().getViewTreeObserver()
                 .addOnGlobalLayoutListener(new ViewTreeObserver.OnGlobalLayoutListener() {
                     @Override
@@ -57,6 +56,8 @@ public final class SonoraButton {
     /** Runs after every layout, because Litho reuses the row and resets what we did to it. */
     private static void attach(Activity activity) {
         if (!JamUI.enabled()) return;
+        if (Settings.SONORA_PC_VOLUME.get()) SonoraKeys.install(activity);
+        if (!Settings.SONORA_BUTTON.get()) return;
         int id = ResourceUtils.getIdentifier(ResourceType.ID, "video_action_bar");
         if (id == 0 || !(activity.findViewById(id) instanceof ViewGroup bar)) return;
         ViewGroup list = PlayerActionBar.findItemsHost(bar);
@@ -67,8 +68,10 @@ public final class SonoraButton {
             attached = new WeakReference<>(list);
             chip = new Chip(list, density);
             room = chip.width + chip.gap;
-            touch = new Touch(chip);
+            touch = new Touch(activity, chip);
             padding = -1;
+            // the dot follows the connection
+            SonoraSync.INSTANCE.observe(list::invalidate);
         }
         if (list.getPaddingLeft() != padding) {
             padding = list.getPaddingLeft() + room;
@@ -83,10 +86,12 @@ public final class SonoraButton {
     }
 
     private static final class Touch implements View.OnTouchListener {
+        private final Activity activity;
         private final Chip target;
         private boolean pressed;
 
-        Touch(Chip target) {
+        Touch(Activity activity, Chip target) {
+            this.activity = activity;
             this.target = target;
         }
 
@@ -100,55 +105,14 @@ public final class SonoraButton {
                     && action != MotionEvent.ACTION_CANCEL);
             if (action == MotionEvent.ACTION_UP) {
                 pressed = false;
-                if (inside) open(view.getContext());
+                if (inside) SonoraSheet.show(activity);
             }
             return true;
         }
     }
 
     static boolean hidesJamBar(Context context) {
-        return context.getSharedPreferences("sonora", Context.MODE_PRIVATE)
-                .getBoolean("hideJamBar", false);
-    }
-
-    private static void open(Context context) {
-        SonoraSync sync = SonoraSync.INSTANCE;
-        AlertDialog.Builder dialog = new AlertDialog.Builder(context,
-                android.R.style.Theme_DeviceDefault_Dialog_Alert).setTitle("Sonora session");
-        LinearLayout content = new LinearLayout(context);
-        content.setOrientation(LinearLayout.VERTICAL);
-        int side = Math.round(20 * context.getResources().getDisplayMetrics().density);
-        content.setPadding(side, 0, side, 0);
-        CheckBox hide = new CheckBox(context);
-        hide.setText("Hide the Jam bar (restart app)");
-        hide.setChecked(hidesJamBar(context));
-        hide.setOnCheckedChangeListener((view, checked) ->
-                context.getSharedPreferences("sonora", Context.MODE_PRIVATE)
-                        .edit().putBoolean("hideJamBar", checked).apply());
-        dialog.setView(content);
-
-        String code = sync.code();
-        if (code != null) {
-            content.addView(hide);
-            dialog.setMessage(code + "\n" + sync.status())
-                    .setPositiveButton("Leave", (d, which) -> sync.leave())
-                    .setNegativeButton("Close", null)
-                    .show();
-            return;
-        }
-        EditText input = new EditText(context);
-        input.setHint("Six-digit code");
-        input.setInputType(InputType.TYPE_CLASS_NUMBER);
-        input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(6)});
-        content.addView(input);
-        content.addView(hide);
-        if (!sync.status().isEmpty()) dialog.setMessage(sync.status());
-        dialog.setPositiveButton("Join", (d, which) -> {
-                    String entered = input.getText().toString();
-                    if (entered.length() == 6) sync.join(entered);
-                })
-                .setNegativeButton("Cancel", null)
-                .show();
+        return Settings.SONORA_HIDE_JAM_BAR.get();
     }
 
     private static final class Chip extends Drawable {
@@ -243,6 +207,12 @@ public final class SonoraButton {
             paint.setColor(0xffffffff);
             canvas.drawText("Sonora", area.centerX(),
                     area.centerY() - (paint.ascent() + paint.descent()) / 2, paint);
+            if (SonoraSync.INSTANCE.code() != null) {
+                // green in a session, amber while connecting
+                paint.setColor(SonoraSync.INSTANCE.connected() ? 0xFF3DDC84 : 0xFFFFB300);
+                canvas.drawCircle(area.right - 7 * density, area.top + 7 * density,
+                        4 * density, paint);
+            }
         }
 
         @Override

@@ -308,6 +308,12 @@ object PreferenceScreen : BasePreferenceScreen(rootScreenLayout = "@layout/morph
         group = INTEGRATIONS,
         legacyKey = "morphe_music_discord_rpc_screen"
     )
+    val SONORA = rootScreen(
+        key = "morphe_sonora_screen",
+        icon = "sonora",
+        sorting = Sorting.UNSORTED,
+        group = INTEGRATIONS
+    )
     val GENERAL = rootScreen(
         key = "morphe_general_screen",
         icon = "general",

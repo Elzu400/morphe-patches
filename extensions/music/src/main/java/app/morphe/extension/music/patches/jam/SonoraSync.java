@@ -10,8 +10,10 @@ import org.json.JSONObject;
 
 import java.lang.reflect.Field;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -21,7 +23,9 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 
+import app.morphe.extension.music.settings.Settings;
 import app.morphe.extension.shared.Logger;
+import app.morphe.extension.shared.settings.preference.SeekBarPreference;
 import app.morphe.extension.shared.Utils;
 
 /**
@@ -31,6 +35,10 @@ import app.morphe.extension.shared.Utils;
 final class SonoraSync implements SonoraClient.Listener {
     private static final long TICK = 500;
     private static final long DRIFT = 2500;
+    /** Drift corrected with tight sync on, and how often at most. */
+    private static final long FINE_DRIFT = 400;
+    private static final long FINE_WAIT = 8000;
+    private static final long FADE = 20_000;
 
     static final SonoraSync INSTANCE = new SonoraSync();
 
@@ -40,7 +48,26 @@ final class SonoraSync implements SonoraClient.Listener {
     private volatile long clockOffset;
     private volatile String status = "";
     private volatile String code;
+    private volatile boolean connected;
+    private volatile List<SonoraClient.Member> members = Collections.emptyList();
+    private volatile String you = "";
+    /** When the sleep timer pauses the session, in elapsedRealtime, or 0. */
+    private volatile long sleepAt;
+    private volatile int sleepMinutes;
+    private volatile Runnable observer;
     private ScheduledFuture<?> ticking;
+
+    // others in the session by id, to tell who came and went
+    private Map<String, String> others;
+    private boolean remembered;
+    // the volume of the PC before the sleep timer faded it, or -1
+    private int pcBeforeFade = -1;
+    private long nextPcFade;
+    // how precisely the phone follows
+    private long appliedOffset;
+    private long nextFineSeek;
+    private long seekLag;
+    private boolean measureSeek;
 
     // what the phone's player did at the previous tick; all used on "thread" only
     private String video;
@@ -68,12 +95,56 @@ final class SonoraSync implements SonoraClient.Listener {
         return status;
     }
 
+    boolean connected() {
+        return connected;
+    }
+
+    List<SonoraClient.Member> members() {
+        return members;
+    }
+
+    String you() {
+        return you;
+    }
+
+    /** Milliseconds until the sleep timer pauses the session, or 0 when it is off. */
+    long sleepLeft() {
+        long at = sleepAt;
+        return at == 0 ? 0 : Math.max(1, at - SystemClock.elapsedRealtime());
+    }
+
+    /** Runs on the main thread when the code or the connection changes. */
+    void observe(Runnable changed) {
+        observer = changed;
+        changed();
+    }
+
+    private void changed() {
+        Runnable current = observer;
+        if (current != null) Utils.runOnMainThread(current);
+    }
+
+    /** The length the running sleep timer was set to, or 0 when it is off. */
+    int sleepMinutes() {
+        return sleepAt == 0 ? 0 : sleepMinutes;
+    }
+
+    void setSleep(int minutes) {
+        sleepMinutes = minutes;
+        sleepAt = minutes <= 0 ? 0 : SystemClock.elapsedRealtime() + minutes * 60_000L;
+        thread.execute(this::endFade);
+    }
+
     void join(String newCode) {
         code = newCode;
         status = "Connecting\u2026";
+        changed();
         thread.execute(() -> {
             reset();
-            client.join(newCode);
+            others = null;
+            remembered = false;
+            String name = Settings.SONORA_NAME.get().trim();
+            client.join(newCode, name.isEmpty() ? "YouTube Music" : name);
             if (ticking == null) {
                 ticking = thread.scheduleWithFixedDelay(this::tick, TICK, TICK,
                         TimeUnit.MILLISECONDS);
@@ -84,10 +155,19 @@ final class SonoraSync implements SonoraClient.Listener {
     void leave() {
         code = null;
         status = "";
+        changed();
         thread.execute(() -> {
             client.leave();
             if (ticking != null) ticking.cancel(false);
             ticking = null;
+            // a phone that was silent must not start blaring
+            if (SonoraAudio.isSilent()) {
+                pausePhone();
+                sleepQuietly(400);
+            }
+            SonoraAudio.setSilent(false);
+            sleepAt = 0;
+            endFade();
             reset();
         });
     }
@@ -103,6 +183,10 @@ final class SonoraSync implements SonoraClient.Listener {
         seenQueue = null;
         publishQueue = false;
         unloadable.clear();
+        members = Collections.emptyList();
+        appliedOffset = 0;
+        nextFineSeek = 0;
+        measureSeek = false;
     }
 
     @Override
@@ -110,8 +194,46 @@ final class SonoraSync implements SonoraClient.Listener {
         status = text;
         if (over) {
             leave();
+            changed();
             status = text;
             toast(text);
+        }
+    }
+
+    @Override
+    public void connected(boolean value) {
+        boolean was = connected;
+        connected = value;
+        if (value) {
+            if (!remembered && code != null) {
+                remembered = true;
+                Settings.SONORA_LAST_CODE.save(
+                        Settings.SONORA_REMEMBER_CODE.get() ? code : "");
+            }
+            if (Settings.SONORA_PC_VOLUME.get()) SonoraVolume.INSTANCE.refresh(null);
+        } else {
+            members = Collections.emptyList();
+        }
+        if (was != value) changed();
+    }
+
+    @Override
+    public void members(List<SonoraClient.Member> list, String id) {
+        you = id == null ? "" : id;
+        members = list;
+        Map<String, String> now = new LinkedHashMap<>();
+        for (SonoraClient.Member member : list) {
+            if (!member.id.equals(you)) now.put(member.id, member.name);
+        }
+        Map<String, String> before = others;
+        others = now;
+        // the first list is who was already there; callbacks all come from the client's thread
+        if (before == null || !Settings.SONORA_MEMBER_MESSAGES.get()) return;
+        for (Map.Entry<String, String> member : now.entrySet()) {
+            if (!before.containsKey(member.getKey())) toast(member.getValue() + " joined");
+        }
+        for (Map.Entry<String, String> member : before.entrySet()) {
+            if (!now.containsKey(member.getKey())) toast(member.getValue() + " left");
         }
     }
 
@@ -128,6 +250,11 @@ final class SonoraSync implements SonoraClient.Listener {
     private void tick() {
         if (code == null) return;
         try {
+            // silent from the first connection on, and kept so while reconnecting
+            boolean remote = Settings.SONORA_REMOTE_MODE.get();
+            if (!remote) SonoraAudio.setSilent(false);
+            else if (connected) SonoraAudio.setSilent(true);
+            sleepTick(SystemClock.elapsedRealtime());
             JSONObject now = JamClock.snapshot();
             String current = now.optString("videoId");
             if (current.isEmpty() || !now.has("duration")) {
@@ -185,6 +312,7 @@ final class SonoraSync implements SonoraClient.Listener {
             publishQueue = target == null || !ids(target).contains(current);
         }
         JSONObject chosen = song;
+        long offset = offset();
         client.edit((p, history, serverNow) -> {
             if (!SonoraPlayback.id(p.track).equals(current)) {
                 if (chosen == null) return false;
@@ -192,7 +320,7 @@ final class SonoraSync implements SonoraClient.Listener {
                 if (index < 0 || !p.jumpTo(index, current)) p.track = chosen;
             }
             p.playing = isPlaying;
-            p.position = at;
+            p.position = Math.max(0, at - offset);
             return true;
         });
         // the phone's queue can lag behind a new song
@@ -342,7 +470,9 @@ final class SonoraSync implements SonoraClient.Listener {
             return;
         }
         String wanted = SonoraPlayback.id(target.track);
-        long goal = target.positionAt(System.nanoTime() / 1_000_000 + clockOffset);
+        long offset = offset();
+        long goal = Math.max(0,
+                target.positionAt(System.nanoTime() / 1_000_000 + clockOffset) + offset);
         if (!wanted.equals(current)) {
             // near a song's end one side moves to the next a moment before the other
             List<String> upcoming = ids(target);
@@ -368,21 +498,98 @@ final class SonoraSync implements SonoraClient.Listener {
             return;
         }
         failed = null;
-        status = "Listening along";
+        status = SonoraAudio.isSilent() ? "Controlling the session" : "Listening along";
         if (target.playing != isPlaying) {
             // a song that has finished waits for the host to move on
             if (target.playing && goal > duration - 1500) return;
             JamClock.setHostPlaying(current, currentItemId(), target.playing);
             quietUntil = SystemClock.elapsedRealtime() + 1500;
             commandedUntil = quietUntil;
-        } else if (Math.abs(goal - at) > DRIFT && goal < duration - 1500) {
-            JamClock.seekHost(current, Math.max(0, goal));
-            quietUntil = SystemClock.elapsedRealtime() + 2000;
         } else {
-            synced = true;
-            return;
+            long time = SystemClock.elapsedRealtime();
+            long error = goal - at;
+            // how far behind the last seek landed, to aim further ahead next time
+            if (measureSeek && target.playing && Math.abs(error) < DRIFT) {
+                seekLag = Math.max(0, Math.min(1500, seekLag + error));
+            }
+            measureSeek = false;
+            boolean moved = target.playing && offset != appliedOffset && Math.abs(error) > 150;
+            boolean fine = target.playing && Settings.SONORA_TIGHT_SYNC.get()
+                    && Math.abs(error) > FINE_DRIFT && time > nextFineSeek;
+            if (target.playing) appliedOffset = offset;
+            if ((moved || fine || Math.abs(error) > DRIFT) && goal < duration - 1500) {
+                JamClock.seekHost(current, goal + (target.playing ? seekLag : 0));
+                quietUntil = time + 2000;
+                nextFineSeek = time + FINE_WAIT;
+                measureSeek = target.playing;
+            } else {
+                synced = true;
+                return;
+            }
         }
         video = null; // our own change must not read as the user's
+    }
+
+    /** How far ahead of the session the phone should play. Nobody hears a silent phone. */
+    private static long offset() {
+        return SonoraAudio.isSilent()
+                ? 0 : SeekBarPreference.clampToRange(Settings.SONORA_SYNC_OFFSET);
+    }
+
+    /** Fades out over the last seconds of the sleep timer, then pauses everyone. */
+    private void sleepTick(long time) throws Exception {
+        long at = sleepAt;
+        if (at == 0 || at - time > FADE) return;
+        long left = Math.max(0, at - time);
+        float level = left / (float) FADE;
+        SonoraAudio.setFade(level);
+        SonoraVolume pc = SonoraVolume.INSTANCE;
+        if (pcBeforeFade < 0 && Settings.SONORA_PC_VOLUME.get()) pcBeforeFade = pc.level();
+        if (pcBeforeFade >= 0 && time >= nextPcFade) {
+            pc.set(Math.round(pcBeforeFade * level));
+            nextPcFade = time + 2000;
+        }
+        if (left > 0) return;
+        client.edit((p, history, serverNow) -> {
+            if (!p.playing) return false;
+            p.playing = false;
+            return true;
+        });
+        pausePhone();
+        sleepAt = 0;
+        // let both sides stop before the volume comes back
+        sleepQuietly(1500);
+        endFade();
+    }
+
+    private void endFade() {
+        SonoraAudio.setFade(1);
+        if (pcBeforeFade >= 0) SonoraVolume.INSTANCE.set(pcBeforeFade);
+        pcBeforeFade = -1;
+        nextPcFade = 0;
+    }
+
+    /** Pauses the phone without that reading as something the user did. */
+    private void pausePhone() {
+        try {
+            JSONObject now = JamClock.snapshot();
+            String id = now.optString("videoId");
+            if (id.isEmpty() || !now.optBoolean("playing")) return;
+            JamClock.setHostPlaying(id, currentItemId(), false);
+            quietUntil = SystemClock.elapsedRealtime() + 3000;
+            commandedUntil = quietUntil;
+            video = null;
+        } catch (Exception error) {
+            Logger.printInfo(() -> "Sonora could not pause", error);
+        }
+    }
+
+    private static void sleepQuietly(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     /** Jam keeps the player's controller to itself; its snapshot cannot tell pause from buffering. */

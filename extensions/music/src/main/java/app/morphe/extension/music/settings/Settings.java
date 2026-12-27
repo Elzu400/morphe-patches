@@ -749,6 +749,21 @@ public class Settings extends SharedYouTubeSettings {
         migrateOldSettingToNew(DEPRECATED_LISTENBRAINZ_DELAY_SECONDS, SCROBBLING_DELAY_SECONDS);
     }
 
+    // Sonora sessions
+    public static final BooleanSetting SONORA_BUTTON = new BooleanSetting("morphe_music_sonora_button", TRUE, true);
+    public static final BooleanSetting SONORA_HIDE_JAM_BAR = new BooleanSetting("morphe_music_sonora_hide_jam_bar", FALSE, true);
+    public static final StringSetting SONORA_NAME = new StringSetting("morphe_music_sonora_name", "YouTube Music");
+    public static final BooleanSetting SONORA_REMEMBER_CODE = new BooleanSetting("morphe_music_sonora_remember_code", TRUE);
+    public static final StringSetting SONORA_LAST_CODE = new StringSetting("morphe_music_sonora_last_code", "", false, ImportExport.EXCLUDE);
+    public static final BooleanSetting SONORA_MEMBER_MESSAGES = new BooleanSetting("morphe_music_sonora_member_messages", TRUE);
+    public static final BooleanSetting SONORA_REMOTE_MODE = new BooleanSetting("morphe_music_sonora_remote_mode", FALSE);
+    public static final BooleanSetting SONORA_TIGHT_SYNC = new BooleanSetting("morphe_music_sonora_tight_sync", FALSE);
+    public static final IntegerSetting SONORA_SYNC_OFFSET = new IntegerSetting("morphe_music_sonora_sync_offset", 0);
+    public static final BooleanSetting SONORA_PC_VOLUME = new BooleanSetting("morphe_music_sonora_pc_volume", FALSE);
+    public static final StringSetting SONORA_PC_KEY = new StringSetting("morphe_music_sonora_pc_key", "", ImportExport.INCLUDE_SENSITIVE, parent(SONORA_PC_VOLUME));
+    public static final StringSetting SONORA_PC_ADDRESS = new StringSetting("morphe_music_sonora_pc_address", "", false, parent(SONORA_PC_VOLUME));
+    public static final IntegerSetting SONORA_PC_VOLUME_STEP = new IntegerSetting("morphe_music_sonora_pc_volume_step", 5, false, parent(SONORA_PC_VOLUME));
+
     static {
         if (!SPOOF_APP_VERSION_TARGET.isSetToDefault() &&
                 SPOOF_APP_VERSION_TARGET.get().compareTo(SPOOF_APP_VERSION_TARGET.defaultValue) < 0) {
@@ -756,6 +771,10 @@ public class Settings extends SharedYouTubeSettings {
             SPOOF_APP_VERSION_TARGET.resetToDefault();
         }
 
+        SeekBarPreference.register(new SeekBarConfig(SONORA_SYNC_OFFSET,
+                -3000, 3000, 50, "ms"));
+        SeekBarPreference.register(new SeekBarConfig(SONORA_PC_VOLUME_STEP,
+                1, 20, 1, "%"));
         SeekBarPreference.register(new SeekBarConfig(SCROBBLING_MIN_SONG_DURATION,
                 10, 60, 5, "s"));
         SeekBarPreference.register(new SeekBarConfig(SCROBBLING_DELAY_PERCENT,

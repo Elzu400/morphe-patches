@@ -1799,4 +1799,35 @@ Storage
     <string name="morphe_music_ask_music_save">Save</string>
     <string name="morphe_music_ask_music_saved">Saved %s and copied it as M3U</string>
     <string name="morphe_music_ask_music_replace_message">Replace %s with another song</string>
+
+    <!-- interaction.sonora.sonoraSessionsPatch -->
+    <string name="morphe_sonora_screen_title">Sonora</string>
+    <string name="morphe_music_sonora_button_category_title">Player</string>
+    <string name="morphe_music_sonora_button_title">Show the Sonora button</string>
+    <string name="morphe_music_sonora_button_summary">The button in the player that opens the session menu. Jam must be on in the player settings</string>
+    <string name="morphe_music_sonora_hide_jam_bar_title">Hide the Jam bar</string>
+    <string name="morphe_music_sonora_hide_jam_bar_summary">Hides the bar of Jam at the bottom of the player</string>
+    <string name="morphe_music_sonora_session_category_title">Session</string>
+    <string name="morphe_music_sonora_name_title">Your name</string>
+    <string name="morphe_music_sonora_name_summary">What others in the session see. Used from the next join</string>
+    <string name="morphe_music_sonora_remember_code_title">Remember the last code</string>
+    <string name="morphe_music_sonora_remember_code_summary">Offers to rejoin the last session with one tap</string>
+    <string name="morphe_music_sonora_member_messages_title">Join and leave messages</string>
+    <string name="morphe_music_sonora_member_messages_summary">Shows a message when someone joins or leaves</string>
+    <string name="morphe_music_sonora_sync_category_title">Playback</string>
+    <string name="morphe_music_sonora_remote_mode_title">Remote mode</string>
+    <string name="morphe_music_sonora_remote_mode_summary">This phone stays silent and only controls the session</string>
+    <string name="morphe_music_sonora_tight_sync_title">Tight sync</string>
+    <string name="morphe_music_sonora_tight_sync_summary">Corrects smaller differences, at the cost of an audible skip now and then</string>
+    <string name="morphe_music_sonora_sync_offset_title">Sync offset</string>
+    <string name="morphe_music_sonora_sync_offset_summary">Raise it if this phone is heard after the others, lower it if it is ahead</string>
+    <string name="morphe_music_sonora_pc_category_title">PC volume</string>
+    <string name="morphe_music_sonora_pc_volume_title">Control the PC volume</string>
+    <string name="morphe_music_sonora_pc_volume_summary">During a session the volume buttons change the volume on the PC. Needs sonora_pc.py running there</string>
+    <string name="morphe_music_sonora_pc_key_title">PC helper key</string>
+    <string name="morphe_music_sonora_pc_key_summary">The key sonora_pc.py prints</string>
+    <string name="morphe_music_sonora_pc_address_title">PC address</string>
+    <string name="morphe_music_sonora_pc_address_summary">Leave empty to find the PC automatically</string>
+    <string name="morphe_music_sonora_pc_volume_step_title">Volume button step</string>
+    <string name="morphe_music_sonora_pc_volume_step_summary">How much one press changes the volume</string>
 </resources>
