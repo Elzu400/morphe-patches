@@ -7,7 +7,9 @@ import android.graphics.Canvas;
 import android.graphics.ColorFilter;
 import android.graphics.Paint;
 import android.graphics.PixelFormat;
+import android.graphics.Rect;
 import android.graphics.RectF;
+import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.text.InputFilter;
 import android.text.InputType;
@@ -21,9 +23,12 @@ import android.widget.LinearLayout;
 
 import java.lang.ref.WeakReference;
 
+import app.morphe.extension.music.patches.animatedartwork.GlassActionButtons;
+import app.morphe.extension.music.settings.Settings;
 import app.morphe.extension.music.shared.PlayerActionBar;
 import app.morphe.extension.shared.ResourceType;
 import app.morphe.extension.shared.ResourceUtils;
+import app.morphe.extension.shared.theme.ThemeColorPatch;
 
 /**
  * A "Sonora" chip at the start of the player's button row. The row is a Litho list that takes no
@@ -35,6 +40,8 @@ public final class SonoraButton {
     private static Chip chip;
     private static Touch touch;
     private static int padding;
+    /** Room the chip takes: its width and the gap to the first button. */
+    private static int room;
 
     /** Injection point. */
     public static void install(Activity activity) {
@@ -56,19 +63,19 @@ public final class SonoraButton {
         if (list == null) return;
 
         float density = activity.getResources().getDisplayMetrics().density;
-        int width = Math.round(92 * density);
         if (list != attached.get()) {
             attached = new WeakReference<>(list);
-            chip = new Chip(list, width, density);
+            chip = new Chip(list, density);
+            room = chip.width + chip.gap;
             touch = new Touch(chip);
             padding = -1;
         }
         if (list.getPaddingLeft() != padding) {
-            padding = list.getPaddingLeft() + width;
+            padding = list.getPaddingLeft() + room;
             list.setClipToPadding(false);
             list.setPadding(padding, list.getPaddingTop(),
                     list.getPaddingRight(), list.getPaddingBottom());
-            list.scrollBy(-width, 0);
+            list.scrollBy(-room, 0);
         }
         // adding the same drawable again does nothing, unless the overlay was cleared
         list.getOverlay().add(chip);
@@ -86,9 +93,12 @@ public final class SonoraButton {
         @Override
         public boolean onTouch(View view, MotionEvent event) {
             boolean inside = target.contains(event.getX(), event.getY());
-            if (event.getActionMasked() == MotionEvent.ACTION_DOWN) pressed = inside;
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) pressed = inside;
             if (!pressed) return false;
-            if (event.getActionMasked() == MotionEvent.ACTION_UP) {
+            target.highlight(inside && action != MotionEvent.ACTION_UP
+                    && action != MotionEvent.ACTION_CANCEL);
+            if (action == MotionEvent.ACTION_UP) {
                 pressed = false;
                 if (inside) open(view.getContext());
             }
@@ -144,45 +154,93 @@ public final class SonoraButton {
     private static final class Chip extends Drawable {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF area = new RectF();
+        private final Rect glassBounds = new Rect();
         private final ViewGroup list;
-        private final int width;
         private final float density;
+        /** Same glass as the other buttons, if Morphe's glass action buttons are on. */
+        private final Drawable glass;
+        final int width;
+        final int gap;
+        private boolean highlighted;
 
-        Chip(ViewGroup list, int width, float density) {
+        Chip(ViewGroup list, float density) {
             this.list = list;
-            this.width = width;
             this.density = density;
+            paint.setTextAlign(Paint.Align.CENTER);
+            paint.setTextSize(14 * density);
+            paint.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            width = Math.round(paint.measureText("Sonora") + 32 * density);
+            gap = Math.round(8 * density);
+            // Morphe leaves the buttons plain with inverted theme colors, so do the same.
+            glass = Settings.GLASS_ACTION_BUTTONS.get() && !ThemeColorPatch.isInverted()
+                    ? GlassActionButtons.createGlass(list) : null;
             setBounds(0, 0, 1, 1);
         }
 
-        /** Places the chip just before the first button, so it scrolls with the row. */
+        /**
+         * Places the chip just before the first button, so it scrolls with the row.
+         * The button is narrower than its cell, so the gap is measured from what is visible.
+         */
         private boolean place() {
-            View first = null;
+            View cell = null;
             for (int i = 0; i < list.getChildCount(); i++) {
                 View child = list.getChildAt(i);
-                if (first == null || child.getLeft() < first.getLeft()) first = child;
+                if (cell == null || child.getLeft() < cell.getLeft()) cell = child;
             }
-            if (first == null || first.getHeight() == 0) return false;
-            float height = Math.min(36 * density, first.getHeight());
-            float top = first.getTop() + (first.getHeight() - height) / 2;
-            float left = first.getLeft() - width + 4 * density;
-            area.set(left, top, left + width - 8 * density, top + height);
-            return true;
+            if (cell == null || cell.getHeight() == 0) return false;
+            View button = visibleButton(cell);
+            float buttonLeft = 0;
+            float buttonTop = 0;
+            for (View view = button; view != list; view = (View) view.getParent()) {
+                buttonLeft += view.getLeft();
+                buttonTop += view.getTop();
+            }
+            float height = Math.min(40 * density, button.getHeight());
+            float top = buttonTop + (button.getHeight() - height) / 2;
+            float right = buttonLeft - gap;
+            area.set(right - width, top, right, top + height);
+            return height > 0;
+        }
+
+        /** The view the app draws as the button: like and dislike share one pill. */
+        private static View visibleButton(View cell) {
+            View view = cell;
+            while (view.getWidth() >= cell.getWidth()
+                    && view instanceof ViewGroup group && group.getChildCount() == 1) {
+                view = group.getChildAt(0);
+            }
+            if (view.getWidth() < cell.getWidth()) return view;
+            View clickable = PlayerActionBar.findFirstClickable(cell);
+            return clickable != null ? clickable : cell;
         }
 
         boolean contains(float x, float y) {
             return place() && area.contains(x, y);
         }
 
+        void highlight(boolean value) {
+            if (highlighted == value) return;
+            highlighted = value;
+            list.invalidate();
+        }
+
         @Override
         public void draw(Canvas canvas) {
             if (!place()) return;
-            paint.setColor(0x1affffff);
-            canvas.drawRoundRect(area, area.height() / 2, area.height() / 2, paint);
+            float radius = area.height() / 2;
+            if (glass != null) {
+                area.round(glassBounds);
+                glass.setBounds(glassBounds);
+                glass.draw(canvas);
+            } else {
+                paint.setColor(0x1affffff);
+                canvas.drawRoundRect(area, radius, radius, paint);
+            }
+            if (highlighted) {
+                paint.setColor(0x33ffffff);
+                canvas.drawRoundRect(area, radius, radius, paint);
+            }
             paint.setColor(0xffffffff);
-            paint.setTextAlign(Paint.Align.CENTER);
-            paint.setTextSize(13 * density);
-            paint.setFakeBoldText(true);
             canvas.drawText("Sonora", area.centerX(),
                     area.centerY() - (paint.ascent() + paint.descent()) / 2, paint);
         }
