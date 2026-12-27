@@ -1,3 +1,9 @@
+## [2.8.1](https://github.com/Elzu400/morphe-patches/compare/v2.8.0...v2.8.1) (2026-12-27)
+
+### 🐛 Bug Fixes
+
+* publish the fork package from this repository ([df60223](https://github.com/Elzu400/morphe-patches/commit/df6022310b833ccd92acce72b8b8d76c08e0142c))
+
 ## 1.0.0 (2026-12-27)
 
 ### ⚠ BREAKING CHANGES
