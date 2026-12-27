@@ -204,14 +204,19 @@ public final class SonoraButton {
                 paint.setColor(0x33ffffff);
                 canvas.drawRoundRect(area, radius, radius, paint);
             }
+            boolean inSession = SonoraSync.INSTANCE.code() != null;
+            // The dot and the label are centered together, inside the chip's existing width.
+            float radiusDot = 3 * density;
+            float spacing = 6 * density;
+            float textX = area.centerX() + (inSession ? radiusDot + spacing / 2 : 0);
             paint.setColor(0xffffffff);
-            canvas.drawText("Sonora", area.centerX(),
+            canvas.drawText("Sonora", textX,
                     area.centerY() - (paint.ascent() + paint.descent()) / 2, paint);
-            if (SonoraSync.INSTANCE.code() != null) {
-                // green in a session, amber while connecting
-                paint.setColor(SonoraSync.INSTANCE.connected() ? 0xFF3DDC84 : 0xFFFFB300);
-                canvas.drawCircle(area.right - 7 * density, area.top + 7 * density,
-                        4 * density, paint);
+            if (inSession) {
+                // soft off-white in a session, dimmed while connecting
+                paint.setColor(SonoraSync.INSTANCE.connected() ? 0xFFE9E5DF : 0x66E9E5DF);
+                canvas.drawCircle(textX - paint.measureText("Sonora") / 2 - spacing - radiusDot,
+                        area.centerY(), radiusDot, paint);
             }
         }
 
