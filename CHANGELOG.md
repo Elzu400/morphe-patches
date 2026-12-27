@@ -1,3 +1,9 @@
+## [2.8.2](https://github.com/Elzu400/morphe-patches/compare/v2.8.1...v2.8.2) (2026-12-27)
+
+### 🐛 Bug Fixes
+
+* configure repository release signing ([766fe4f](https://github.com/Elzu400/morphe-patches/commit/766fe4f4534a8b1d32c48e38c3513e5043113660))
+
 ## [2.8.1](https://github.com/Elzu400/morphe-patches/compare/v2.8.0...v2.8.1) (2026-12-27)
 
 ### 🐛 Bug Fixes
